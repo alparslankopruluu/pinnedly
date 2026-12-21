@@ -1,21 +1,60 @@
-import { Stack } from "expo-router";
+import { Stack, useRouter, useSegments } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import React, { useEffect } from "react";
 import { StyleSheet } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { OfflineProvider } from "@/providers/OfflineProvider";
-import { AuthProvider } from "@/store/useAuthStore";
-import { initializeDatabase } from "@/lib/supabase";
+import { AuthProvider, useAuth } from "@/store/useAuthStore";
+import { OnboardingProvider, useOnboarding } from "@/store/useOnboardingStore";
+import { initializeDatabase } from "@/lib/firebase";
 
 SplashScreen.preventAutoHideAsync();
 
+/**
+ * Central auth + onboarding gate.
+ * - Onboarding not completed  -> /onboarding
+ * - Completed but signed out   -> /(auth)/welcome
+ * - Authenticated             -> /(tabs)
+ */
+function useProtectedRoute() {
+  const { isAuthenticated, isLoading } = useAuth();
+  const { isCompleted, isLoading: onboardingLoading } = useOnboarding();
+  const segments = useSegments();
+  const router = useRouter();
 
+  useEffect(() => {
+    if (isLoading || onboardingLoading) return;
+
+    const root = segments[0];
+    const inAuthGroup = root === "(auth)";
+    const inOnboarding = root === "onboarding";
+
+    if (!isCompleted) {
+      if (!inOnboarding) router.replace("/onboarding");
+    } else if (!isAuthenticated) {
+      if (!inAuthGroup) router.replace("/(auth)/welcome");
+    } else if (inAuthGroup || inOnboarding) {
+      router.replace("/(tabs)");
+    }
+  }, [isAuthenticated, isLoading, isCompleted, onboardingLoading, segments, router]);
+
+  return isLoading || onboardingLoading;
+}
 
 function RootLayoutNav() {
-  // Simplified navigation without auth/onboarding checks to prevent bundling loop
+  const booting = useProtectedRoute();
+
+  useEffect(() => {
+    if (!booting) {
+      SplashScreen.hideAsync().catch(() => {});
+    }
+  }, [booting]);
+
   return (
     <Stack screenOptions={{ headerBackTitle: "Back" }}>
+      <Stack.Screen name="onboarding" options={{ headerShown: false }} />
+      <Stack.Screen name="(auth)" options={{ headerShown: false }} />
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="add-bookmark" options={{ presentation: "modal" }} />
       <Stack.Screen name="add-project" options={{ presentation: "modal" }} />
@@ -36,46 +75,31 @@ function RootLayoutNav() {
 
 export default function RootLayout() {
   useEffect(() => {
-    let timeoutId: ReturnType<typeof setTimeout>;
-    
     const initApp = async () => {
       try {
-        console.log('App initializing...');
-        
-        // Initialize database connection
+        console.log("App initializing...");
         const dbInitialized = await initializeDatabase();
         if (dbInitialized) {
-          console.log('Database connection established');
+          console.log("Firebase connection established");
         } else {
-          console.warn('Database connection failed, continuing in offline mode');
+          console.warn("Firebase not configured, continuing in offline mode");
         }
-        
       } catch (error) {
-        console.error('Failed to initialize app:', error);
-      } finally {
-        // Hide splash screen after a short delay to ensure UI is ready
-        timeoutId = setTimeout(() => {
-          SplashScreen.hideAsync();
-        }, 500);
+        console.error("Failed to initialize app:", error);
       }
     };
-    
     initApp();
-    
-    return () => {
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-      }
-    };
   }, []);
 
   return (
     <ErrorBoundary>
       <GestureHandlerRootView style={styles.container}>
         <AuthProvider>
-          <OfflineProvider>
-            <RootLayoutNav />
-          </OfflineProvider>
+          <OnboardingProvider>
+            <OfflineProvider>
+              <RootLayoutNav />
+            </OfflineProvider>
+          </OnboardingProvider>
         </AuthProvider>
       </GestureHandlerRootView>
     </ErrorBoundary>

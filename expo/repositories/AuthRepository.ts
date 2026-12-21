@@ -1,78 +1,144 @@
-import { supabase } from '@/lib/supabase';
-import { User, AuthState, ID } from '@/types';
-import { AuthError } from '@supabase/supabase-js';
+import { auth, db } from '@/lib/firebase';
+import { User, ID } from '@/types';
 import * as AppleAuthentication from 'expo-apple-authentication';
 import { Platform } from 'react-native';
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut as fbSignOut,
+  sendPasswordResetEmail,
+  onAuthStateChanged,
+  OAuthProvider,
+  signInWithCredential,
+  updateProfile as fbUpdateProfile,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import {
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  getDocs,
+  collection,
+  query,
+  where,
+} from 'firebase/firestore';
+
+type ProfileDoc = {
+  id: string;
+  handle: string;
+  display_name: string;
+  avatar_url?: string;
+  bio?: string;
+  email?: string;
+  is_verified?: boolean;
+  follower_count?: number;
+  following_count?: number;
+  created_at?: string;
+  updated_at?: string;
+};
+
+function profileToUser(p: ProfileDoc, email = ''): User {
+  return {
+    id: p.id,
+    handle: p.handle,
+    email: p.email || email,
+    displayName: p.display_name,
+    avatar: p.avatar_url,
+    bio: p.bio,
+    isVerified: p.is_verified,
+    followerCount: p.follower_count ?? 0,
+    followingCount: p.following_count ?? 0,
+    createdAt: p.created_at ? new Date(p.created_at).getTime() : Date.now(),
+  };
+}
 
 class AuthRepository {
   private currentUser: User | null = null;
 
+  /**
+   * Resolves once Firebase has restored (or confirmed the absence of) a
+   * persisted session. Loads the matching profile into `currentUser`.
+   */
   async initialize(): Promise<void> {
-    try {
-      const { data: { session } } = await supabase.auth.getSession();
-      
-      if (session?.user) {
-        // Temporarily skip profile loading to prevent database errors
-        console.log('User session found, but skipping profile loading for now');
-        // const profile = await this.getProfileById(session.user.id);
-        // if (profile) {
-        //   this.currentUser = profile;
-        // }
+    return new Promise<void>((resolve) => {
+      const unsub = onAuthStateChanged(auth, async (fbUser) => {
+        unsub();
+        try {
+          if (fbUser) {
+            const profile = await this.getProfileById(fbUser.uid);
+            this.currentUser = profile
+              ? { ...profile, email: fbUser.email || profile.email }
+              : await this.ensureProfile(fbUser);
+          } else {
+            this.currentUser = null;
+          }
+        } catch (error) {
+          console.error('Failed to initialize auth:', error);
+          this.currentUser = null;
+        }
+        resolve();
+      });
+    });
+  }
+
+  /** Subscribe to auth state changes; returns unsubscribe fn. */
+  onAuthChange(cb: (user: User | null) => void): () => void {
+    return onAuthStateChanged(auth, async (fbUser) => {
+      if (fbUser) {
+        const profile = await this.getProfileById(fbUser.uid);
+        this.currentUser = profile
+          ? { ...profile, email: fbUser.email || profile.email }
+          : await this.ensureProfile(fbUser);
+      } else {
+        this.currentUser = null;
       }
-    } catch (error) {
-      console.error('Failed to initialize auth:', error);
-    }
+      cb(this.currentUser);
+    });
   }
 
   private async getProfileById(id: string): Promise<User | null> {
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', id)
-        .single();
-
-      if (error || !data) return null;
-
-      return {
-        id: data.id,
-        handle: data.handle,
-        email: '', // We'll get this from auth.user
-        displayName: data.display_name,
-        avatar: data.avatar_url,
-        bio: data.bio,
-        isVerified: data.is_verified,
-        followerCount: data.follower_count,
-        followingCount: data.following_count,
-        createdAt: new Date(data.created_at).getTime(),
-      };
+      const snap = await getDoc(doc(db, 'profiles', id));
+      if (!snap.exists()) return null;
+      return profileToUser({ ...(snap.data() as ProfileDoc), id: snap.id });
     } catch (error) {
       console.error('Error fetching profile:', error);
       return null;
     }
   }
 
+  /** Create a profile doc for a Firebase user that doesn't have one yet. */
+  private async ensureProfile(fbUser: FirebaseUser, displayNameOverride?: string): Promise<User> {
+    const email = fbUser.email || '';
+    const baseHandle = (email.split('@')[0] || 'user').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const handle = baseHandle || `user${Math.random().toString(36).substr(2, 4)}`;
+    const displayName = displayNameOverride || fbUser.displayName || email.split('@')[0] || 'User';
+
+    const profile: ProfileDoc = {
+      id: fbUser.uid,
+      handle,
+      display_name: displayName,
+      email,
+      is_verified: false,
+      follower_count: 0,
+      following_count: 0,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    await setDoc(doc(db, 'profiles', fbUser.uid), profile, { merge: true });
+    this.currentUser = profileToUser(profile, email);
+    return this.currentUser;
+  }
+
   async signIn(email: string, password: string): Promise<User> {
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email,
-        password,
-      });
-
-      if (error) {
-        throw new Error(error.message);
-      }
-
-      if (!data.user) {
-        throw new Error('No user returned from sign in');
-      }
-
-      const profile = await this.getProfileById(data.user.id);
-      if (!profile) {
-        throw new Error('Profile not found');
-      }
-
-      this.currentUser = { ...profile, email: data.user.email || '' };
+      const cred = await signInWithEmailAndPassword(auth, email, password);
+      const profile = await this.getProfileById(cred.user.uid);
+      this.currentUser = profile
+        ? { ...profile, email: cred.user.email || '' }
+        : await this.ensureProfile(cred.user);
       return this.currentUser;
     } catch (error) {
       console.error('Sign in error:', error);
@@ -83,68 +149,31 @@ class AuthRepository {
   async signUp(email: string, password: string, displayName: string): Promise<User> {
     try {
       console.log('Starting sign up process for:', email);
-      
-      const { data, error } = await supabase.auth.signUp({
-        email,
-        password,
-      });
-
-      if (error) {
-        console.error('Supabase auth sign up error:', error);
-        throw new Error(error.message);
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      try {
+        await fbUpdateProfile(cred.user, { displayName });
+      } catch {
+        // non-fatal
       }
 
-      if (!data.user) {
-        throw new Error('No user returned from sign up');
-      }
-
-      console.log('User created successfully:', data.user.id);
-      console.log('Creating profile for user...');
-
-      // Create profile
       const handle = email.split('@')[0].toLowerCase().replace(/[^a-z0-9]/g, '');
-      
-      console.log('Attempting to insert profile with data:', {
-        id: data.user.id,
+      const profile: ProfileDoc = {
+        id: cred.user.uid,
         handle,
         display_name: displayName,
-      });
-      
-      const { error: profileError } = await supabase
-        .from('profiles')
-        .insert({
-          id: data.user.id,
-          handle,
-          display_name: displayName,
-          is_verified: false,
-          follower_count: 0,
-          following_count: 0,
-        });
-
-      if (profileError) {
-        console.error('Profile creation error details:', {
-          code: profileError.code,
-          message: profileError.message,
-          details: profileError.details,
-          hint: profileError.hint,
-        });
-        throw new Error('Failed to create profile');
-      }
-      
-      console.log('Profile created successfully');
-
-      const user: User = {
-        id: data.user.id,
-        handle,
         email,
-        displayName,
-        followerCount: 0,
-        followingCount: 0,
-        createdAt: Date.now(),
+        is_verified: false,
+        follower_count: 0,
+        following_count: 0,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
       };
 
-      this.currentUser = user;
-      return user;
+      await setDoc(doc(db, 'profiles', cred.user.uid), profile);
+      console.log('Profile created successfully');
+
+      this.currentUser = profileToUser(profile, email);
+      return this.currentUser;
     } catch (error) {
       console.error('Sign up error:', error);
       throw error;
@@ -153,7 +182,7 @@ class AuthRepository {
 
   async signOut(): Promise<void> {
     try {
-      await supabase.auth.signOut();
+      await fbSignOut(auth);
       this.currentUser = null;
     } catch (error) {
       console.error('Sign out error:', error);
@@ -166,25 +195,15 @@ class AuthRepository {
   }
 
   async updateProfile(updates: Partial<User>): Promise<User> {
-    if (!this.currentUser) {
-      throw new Error('No user logged in');
-    }
-
+    if (!this.currentUser) throw new Error('No user logged in');
     try {
-      const { error } = await supabase
-        .from('profiles')
-        .update({
-          handle: updates.handle,
-          display_name: updates.displayName,
-          avatar_url: updates.avatar,
-          bio: updates.bio,
-        })
-        .eq('id', this.currentUser.id);
+      const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      if (updates.handle !== undefined) patch.handle = updates.handle;
+      if (updates.displayName !== undefined) patch.display_name = updates.displayName;
+      if (updates.avatar !== undefined) patch.avatar_url = updates.avatar;
+      if (updates.bio !== undefined) patch.bio = updates.bio;
 
-      if (error) {
-        throw new Error(error.message);
-      }
-
+      await updateDoc(doc(db, 'profiles', this.currentUser.id), patch);
       this.currentUser = { ...this.currentUser, ...updates };
       return this.currentUser;
     } catch (error) {
@@ -195,42 +214,30 @@ class AuthRepository {
 
   async checkHandleAvailability(handle: string): Promise<boolean> {
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('id')
-        .eq('handle', handle.toLowerCase())
-        .single();
-
-      return !data; // Available if no data found
+      const snap = await getDocs(
+        query(collection(db, 'profiles'), where('handle', '==', handle.toLowerCase())),
+      );
+      return snap.empty; // available if no match
     } catch (error) {
-      return true; // Assume available on error
+      return true; // assume available on error
     }
   }
 
-  async searchUsers(query: string): Promise<User[]> {
-    if (!query.trim()) return [];
-
+  async searchUsers(queryStr: string): Promise<User[]> {
+    if (!queryStr.trim()) return [];
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .or(`handle.ilike.%${query}%,display_name.ilike.%${query}%`)
-        .limit(10);
-
-      if (error || !data) return [];
-
-      return data.map(profile => ({
-        id: profile.id,
-        handle: profile.handle,
-        email: '',
-        displayName: profile.display_name,
-        avatar: profile.avatar_url,
-        bio: profile.bio,
-        isVerified: profile.is_verified,
-        followerCount: profile.follower_count,
-        followingCount: profile.following_count,
-        createdAt: new Date(profile.created_at).getTime(),
-      }));
+      // Firestore has no ILIKE/contains; fetch profiles and filter client-side.
+      const snap = await getDocs(collection(db, 'profiles'));
+      const q = queryStr.toLowerCase();
+      return snap.docs
+        .map((d) => ({ ...(d.data() as ProfileDoc), id: d.id }))
+        .filter(
+          (p) =>
+            p.handle?.toLowerCase().includes(q) ||
+            p.display_name?.toLowerCase().includes(q),
+        )
+        .slice(0, 10)
+        .map((p) => profileToUser(p));
     } catch (error) {
       console.error('Search users error:', error);
       return [];
@@ -245,7 +252,6 @@ class AuthRepository {
     if (Platform.OS !== 'ios') {
       throw new Error('Apple Sign-In is only available on iOS');
     }
-
     try {
       const credential = await AppleAuthentication.signInAsync({
         requestedScopes: [
@@ -258,71 +264,24 @@ class AuthRepository {
         throw new Error('No identity token received from Apple');
       }
 
-      const { data, error } = await supabase.auth.signInWithIdToken({
-        provider: 'apple',
-        token: credential.identityToken,
+      const provider = new OAuthProvider('apple.com');
+      const firebaseCredential = provider.credential({
+        idToken: credential.identityToken,
       });
 
-      if (error) {
-        throw new Error(error.message);
-      }
+      const result = await signInWithCredential(auth, firebaseCredential);
+      const fbUser = result.user;
 
-      if (!data.user) {
-        throw new Error('No user returned from Apple sign in');
-      }
-
-      // Check if profile exists
-      let profile = await this.getProfileById(data.user.id);
-      
+      let profile = await this.getProfileById(fbUser.uid);
       if (!profile) {
-        // Create profile for new Apple user
-        const displayName = credential.fullName 
+        const displayName = credential.fullName
           ? `${credential.fullName.givenName || ''} ${credential.fullName.familyName || ''}`.trim()
-          : data.user.email?.split('@')[0] || 'User';
-        
-        const handle = (data.user.email?.split('@')[0] || 'user').toLowerCase().replace(/[^a-z0-9]/g, '') + Math.random().toString(36).substr(2, 4);
-        
-        console.log('Creating Apple user profile with data:', {
-          id: data.user.id,
-          handle,
-          display_name: displayName,
-        });
-        
-        const { error: profileError } = await supabase
-          .from('profiles')
-          .insert({
-            id: data.user.id,
-            handle,
-            display_name: displayName,
-            is_verified: false,
-            follower_count: 0,
-            following_count: 0,
-          });
-
-        if (profileError) {
-          console.error('Apple profile creation error details:', {
-            code: profileError.code,
-            message: profileError.message,
-            details: profileError.details,
-            hint: profileError.hint,
-          });
-          throw new Error('Failed to create profile');
-        }
-        
-        console.log('Apple user profile created successfully');
-
-        profile = {
-          id: data.user.id,
-          handle,
-          email: data.user.email || '',
-          displayName,
-          followerCount: 0,
-          followingCount: 0,
-          createdAt: Date.now(),
-        };
+          : fbUser.email?.split('@')[0] || 'User';
+        this.currentUser = await this.ensureProfile(fbUser, displayName);
+        return this.currentUser;
       }
 
-      this.currentUser = { ...profile, email: data.user.email || '' };
+      this.currentUser = { ...profile, email: fbUser.email || '' };
       return this.currentUser;
     } catch (error) {
       console.error('Apple sign in error:', error);
@@ -331,52 +290,18 @@ class AuthRepository {
   }
 
   async searchUsersByEmail(email: string): Promise<User[]> {
-    if (!email.trim()) return [];
-
-    try {
-      // First search in profiles by email (we'll need to add email to profiles or use auth.users)
-      // For now, let's search by handle and display_name
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .or(`handle.ilike.%${email}%,display_name.ilike.%${email}%`)
-        .limit(10);
-
-      if (error || !data) return [];
-
-      return data.map(profile => ({
-        id: profile.id,
-        handle: profile.handle,
-        email: '',
-        displayName: profile.display_name,
-        avatar: profile.avatar_url,
-        bio: profile.bio,
-        isVerified: profile.is_verified,
-        followerCount: profile.follower_count,
-        followingCount: profile.following_count,
-        createdAt: new Date(profile.created_at).getTime(),
-      }));
-    } catch (error) {
-      console.error('Search users by email error:', error);
-      return [];
-    }
+    // Email isn't queryable across other users; reuse handle/name search.
+    return this.searchUsers(email);
   }
 
   async resetPassword(email: string): Promise<void> {
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: 'https://your-app.com/reset-password',
-      });
-
-      if (error) {
-        throw new Error(error.message);
-      }
+      await sendPasswordResetEmail(auth, email);
     } catch (error) {
       console.error('Reset password error:', error);
       throw error;
     }
   }
-
 }
 
 export const authRepository = new AuthRepository();

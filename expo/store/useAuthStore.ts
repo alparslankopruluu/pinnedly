@@ -13,61 +13,19 @@ export const [AuthProvider, useAuth] = createContextHook(() => {
   });
 
   useEffect(() => {
-    initializeAuth();
-  }, []);
-
-  const initializeAuth = async () => {
-    try {
-      console.log('Initializing auth...');
-      await authRepository.initialize();
-      
-      const user = authRepository.getCurrentUser();
-      if (user) {
-        setAuthState({
-          user,
-          isAuthenticated: true,
-          isLoading: false,
-        });
-      } else {
-        // Create a test user for development
-        const testUser: User = {
-          id: 'test-user-123',
-          handle: 'testuser',
-          email: 'test@example.com',
-          displayName: 'Test User',
-          followerCount: 0,
-          followingCount: 0,
-          createdAt: Date.now(),
-        };
-        
-        setAuthState({
-          user: testUser,
-          isAuthenticated: true,
-          isLoading: false,
-        });
-        
-        console.log('Created test user for development');
-      }
-    } catch (error) {
-      console.error('Failed to initialize auth:', error);
-      // Still create test user on error for development
-      const testUser: User = {
-        id: 'test-user-123',
-        handle: 'testuser',
-        email: 'test@example.com',
-        displayName: 'Test User',
-        followerCount: 0,
-        followingCount: 0,
-        createdAt: Date.now(),
-      };
-      
+    // Subscribe to Firebase auth state. This is the single source of truth:
+    // it fires on startup (restoring any persisted session) and on every
+    // sign-in / sign-out. No more fake "test user".
+    console.log('Subscribing to auth state...');
+    const unsubscribe = authRepository.onAuthChange((user: User | null) => {
       setAuthState({
-        user: testUser,
-        isAuthenticated: true,
+        user,
+        isAuthenticated: !!user,
         isLoading: false,
       });
-    }
-  };
+    });
+    return unsubscribe;
+  }, []);
 
   const signIn = useCallback(async (email: string, password: string): Promise<void> => {
     setAuthState(prev => ({ ...prev, isLoading: true }));

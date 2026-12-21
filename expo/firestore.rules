@@ -1,0 +1,95 @@
+rules_version = '2';
+
+// Pinnedly Firestore Security Rules
+// Mirrors the old Supabase Row-Level Security policies (see _archive_supabase/).
+// NOTE: Document field names are snake_case to match the app's data layer.
+//
+// Known limitation (see SPEC.md, Faz 4): project collaboration here is owner-based.
+// Collaborators can read project membership rows that name them, but task
+// editing is restricted to the project owner. For full collaborator editing,
+// restructure members as a subcollection /projects/{pid}/members/{uid} and
+// extend these rules.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function uid() {
+      return request.auth.uid;
+    }
+    function ownsProject(pid) {
+      return isSignedIn()
+        && get(/databases/$(database)/documents/projects/$(pid)).data.owner_id == uid();
+    }
+
+    // ---- profiles: publicly readable to signed-in users; self-write only ----
+    match /profiles/{userId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && uid() == userId;
+      allow delete: if false;
+    }
+
+    // ---- owner-scoped collections ----
+    match /bookmarks/{id} {
+      allow read: if isSignedIn() && resource.data.owner_id == uid();
+      allow create: if isSignedIn() && request.resource.data.owner_id == uid();
+      allow update, delete: if isSignedIn() && resource.data.owner_id == uid();
+    }
+
+    match /notes/{id} {
+      allow read: if isSignedIn() && resource.data.owner_id == uid();
+      allow create: if isSignedIn() && request.resource.data.owner_id == uid();
+      allow update, delete: if isSignedIn() && resource.data.owner_id == uid();
+    }
+
+    match /todos/{id} {
+      allow read: if isSignedIn() && resource.data.owner_id == uid();
+      allow create: if isSignedIn() && request.resource.data.owner_id == uid();
+      allow update, delete: if isSignedIn() && resource.data.owner_id == uid();
+    }
+
+    // bookmark_lists: owner full access; public lists readable by anyone signed in
+    match /bookmark_lists/{id} {
+      allow read: if isSignedIn() && (resource.data.owner_id == uid() || resource.data.is_public == true);
+      allow create: if isSignedIn() && request.resource.data.owner_id == uid();
+      allow update, delete: if isSignedIn() && resource.data.owner_id == uid();
+    }
+
+    match /list_followers/{id} {
+      allow read: if isSignedIn() && resource.data.user_id == uid();
+      allow create: if isSignedIn() && request.resource.data.user_id == uid();
+      allow delete: if isSignedIn() && resource.data.user_id == uid();
+      allow update: if false;
+    }
+
+    // ---- projects + tasks + members ----
+    match /projects/{pid} {
+      allow read: if isSignedIn() && resource.data.owner_id == uid();
+      allow create: if isSignedIn() && request.resource.data.owner_id == uid();
+      allow update, delete: if isSignedIn() && resource.data.owner_id == uid();
+    }
+
+    match /tasks/{id} {
+      allow read: if ownsProject(resource.data.project_id);
+      allow create: if ownsProject(request.resource.data.project_id);
+      allow update, delete: if ownsProject(resource.data.project_id);
+    }
+
+    match /project_members/{id} {
+      allow read: if isSignedIn()
+        && (resource.data.user_id == uid() || ownsProject(resource.data.project_id));
+      allow create: if ownsProject(request.resource.data.project_id);
+      allow update, delete: if ownsProject(resource.data.project_id);
+    }
+
+    // ---- shares: recipient or creator ----
+    match /shares/{id} {
+      allow read: if isSignedIn()
+        && (resource.data.user_id == uid() || resource.data.created_by == uid());
+      allow create: if isSignedIn() && request.resource.data.created_by == uid();
+      allow update, delete: if isSignedIn() && resource.data.created_by == uid();
+    }
+  }
+}

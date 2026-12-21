@@ -1,11 +1,6 @@
-import { supabase, Database } from '@/lib/supabase';
+import { auth } from '@/lib/firebase';
 import { syncEngine } from '@/services/sync-engine';
 import { Project, Task, User, ProjectCollaborator } from '@/types';
-
-type ProjectRow = Database['public']['Tables']['projects']['Row'];
-type TaskRow = Database['public']['Tables']['tasks']['Row'];
-type ProjectMemberRow = Database['public']['Tables']['project_members']['Row'];
-type ProfileRow = Database['public']['Tables']['profiles']['Row'];
 
 export class ProjectRepository {
   private static instance: ProjectRepository;
@@ -65,7 +60,7 @@ export class ProjectRepository {
     try {
       console.log('Creating project with offline-first approach:', project.title);
 
-      const { data: { user } } = await supabase.auth.getUser();
+      const user = auth.currentUser;
       if (!user) throw new Error('User not authenticated');
 
       const projectData = {
@@ -73,7 +68,7 @@ export class ProjectRepository {
         description: project.description,
         cover_image: project.coverImage,
         deadline: project.deadline ? new Date(project.deadline).toISOString() : null,
-        owner_id: user.id,
+        owner_id: user.uid,
         visibility: project.visibility || 'private'
       };
 
@@ -83,10 +78,10 @@ export class ProjectRepository {
       // Create project owner membership
       await syncEngine.createData('project_members', {
         project_id: createdProject.id,
-        user_id: user.id,
+        user_id: user.uid,
         role: 'owner',
         permission: 'edit',
-        invited_by: user.id
+        invited_by: user.uid
       });
 
       return this.mapProjectFromDB({ ...createdProject, tasks: [], project_members: [] });
@@ -152,7 +147,7 @@ export class ProjectRepository {
     try {
       console.log(`Creating task for project ${projectId} with offline-first approach:`, task.title);
 
-      const { data: { user } } = await supabase.auth.getUser();
+      const user = auth.currentUser;
       if (!user) throw new Error('User not authenticated');
 
       const taskData = {
@@ -162,7 +157,7 @@ export class ProjectRepository {
         notes: task.notes,
         project_id: projectId,
         assigned_to: null,
-        created_by: user.id,
+        created_by: user.uid,
       };
 
       const createdTask = await syncEngine.createData('tasks', taskData);
@@ -241,7 +236,7 @@ export class ProjectRepository {
 
   async addProjectMember(projectId: string, userEmail: string, permission: 'view' | 'edit'): Promise<ProjectCollaborator> {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const user = auth.currentUser;
       if (!user) throw new Error('User not authenticated');
 
       // Validate input
@@ -259,7 +254,7 @@ export class ProjectRepository {
         project_id: projectId,
         user_id: profile.id,
         permission,
-        invited_by: user.id,
+        invited_by: user.uid,
       };
 
       const createdMember = await syncEngine.createData('project_members', memberData);

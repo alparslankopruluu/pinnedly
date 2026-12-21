@@ -63,11 +63,8 @@ export default function Onboarding() {
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const flatListRef = useRef<FlatList<OnboardingScreen>>(null);
 
-  useEffect(() => {
-    if (!isAuthenticated) {
-      router.replace('/(auth)/welcome');
-    }
-  }, [isAuthenticated]);
+  // Note: routing between onboarding / auth / tabs is handled centrally by the
+  // gate in app/_layout.tsx. Here we just complete onboarding and move forward.
 
   const handleNext = useCallback(async () => {
     if (currentIndex < onboardingScreens.length - 1) {
@@ -84,23 +81,28 @@ export default function Onboarding() {
     await handleSkipOnboarding();
   }, []);
 
+  const goNext = () => {
+    // Authenticated users go straight to the app; everyone else signs in/up.
+    router.replace(isAuthenticated ? '/(tabs)' : '/(auth)/welcome');
+  };
+
   const handleCompleteOnboarding = async () => {
     try {
       completeOnboarding();
-      router.replace('/(tabs)');
     } catch (error) {
       console.error('Failed to complete onboarding:', error);
-      router.replace('/(tabs)');
+    } finally {
+      goNext();
     }
   };
 
   const handleSkipOnboarding = async () => {
     try {
       skipOnboarding();
-      router.replace('/(tabs)');
     } catch (error) {
       console.error('Failed to skip onboarding:', error);
-      router.replace('/(tabs)');
+    } finally {
+      goNext();
     }
   };
 

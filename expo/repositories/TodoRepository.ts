@@ -1,4 +1,4 @@
-import { supabase } from '@/lib/supabase';
+import { auth } from '@/lib/firebase';
 import { syncEngine } from '@/services/sync-engine';
 import { TodoItem, ID } from '@/types';
 
@@ -24,7 +24,7 @@ export class TodoRepository {
 
   async createTodo(todo: Omit<TodoItem, 'id' | 'createdAt' | 'updatedAt' | 'userId'>): Promise<TodoItem> {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const user = auth.currentUser;
       if (!user) throw new Error('User not authenticated');
 
       const todoData = {
@@ -35,7 +35,7 @@ export class TodoRepository {
         due_date: todo.dueDate ? new Date(todo.dueDate).toISOString() : null,
         project_id: todo.projectId || null,
         note_id: todo.noteId || null,
-        owner_id: user.id,
+        owner_id: user.uid,
       };
 
       const created = await syncEngine.createData('todos', todoData);
