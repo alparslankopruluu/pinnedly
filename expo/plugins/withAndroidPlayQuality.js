@@ -72,8 +72,30 @@ function withOptimizedR8(config) {
   });
 }
 
+const AMAZON_EXCLUDE_MARKER = '// @pinnedly-exclude-amazon-store';
+
+// RevenueCat's purchases-store-amazon ships a consumer rule with a global
+// -dontoptimize, which silently disables R8 optimization for the whole app.
+// Draft only ships on Google Play, so drop the Amazon store module.
+function withoutAmazonStore(config) {
+  return withAppBuildGradle(config, (modConfig) => {
+    const contents = modConfig.modResults.contents;
+    if (contents.includes(AMAZON_EXCLUDE_MARKER)) {
+      return modConfig;
+    }
+    modConfig.modResults.contents = `${contents}
+${AMAZON_EXCLUDE_MARKER}
+configurations.configureEach {
+    exclude group: 'com.revenuecat.purchases', module: 'purchases-store-amazon'
+}
+`;
+    return modConfig;
+  });
+}
+
 module.exports = function withAndroidPlayQuality(config) {
   config = withLargeScreenSupport(config);
   config = withModernEdgeToEdgeTheme(config);
+  config = withoutAmazonStore(config);
   return withOptimizedR8(config);
 };

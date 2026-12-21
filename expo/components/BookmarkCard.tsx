@@ -1,5 +1,6 @@
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Image } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { Image } from 'expo-image';
 import { useTranslation } from 'react-i18next';
 import { Bookmark } from '@/types';
 import { formatRelativeTime } from '@/utils/date';
@@ -89,7 +90,9 @@ export function BookmarkCard({ bookmark, onPress }: BookmarkCardProps) {
           <Image
             source={{ uri: bookmark.imagePreview || bookmark.screenshotUri }}
             style={styles.preview}
-            resizeMode="cover"
+            contentFit="cover"
+            recyclingKey={bookmark.id}
+            transition={150}
           />
         )}
         

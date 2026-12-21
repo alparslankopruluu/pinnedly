@@ -1,2 +1,2 @@
-export const PRIVACY_POLICY_URL = 'https://draft-notes.ai.studio/privacy';
-export const TERMS_OF_SERVICE_URL = 'https://draft-notes.ai.studio/terms';
+export const PRIVACY_POLICY_URL = 'https://pinnedly-48c49.web.app/privacy';
+export const TERMS_OF_SERVICE_URL = 'https://pinnedly-48c49.web.app/terms';

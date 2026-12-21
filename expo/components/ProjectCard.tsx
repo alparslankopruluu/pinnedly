@@ -1,5 +1,6 @@
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Image, Animated } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Animated } from 'react-native';
+import { Image } from 'expo-image';
 import { Project } from '@/types';
 import { ProgressRing } from './ui/ProgressRing';
 import { formatRelativeTime, isOverdue, isDueToday } from '@/utils/date';
@@ -87,7 +88,9 @@ export function ProjectCard({ project, onPress, onEdit }: ProjectCardProps) {
         <Image
           source={{ uri: project.coverImage }}
           style={styles.coverImage}
-          resizeMode="cover"
+          contentFit="cover"
+          recyclingKey={project.id}
+          transition={150}
         />
       )}
       

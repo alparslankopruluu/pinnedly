@@ -375,6 +375,8 @@ export const deleteAccount = onRequest(
         db.collection('subscriptionUsage').doc(uid).delete(),
         db.collection('users').doc(uid).delete(),
       ]);
+      // storage.rules only permit uploads under users/{uid}/, so this prefix covers every file.
+      await admin.storage().bucket().deleteFiles({ prefix: `users/${uid}/`, force: true });
       await admin.auth().deleteUser(uid);
       res.status(200).json({ ok: true });
     } catch (error) {
